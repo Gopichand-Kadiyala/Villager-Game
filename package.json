@@ -1,0 +1,21 @@
+{
+  "name": "villager-game",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A message-transmission and villain-detection game",
+  "scripts": {
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "server": "node server/index.js",
+    "dev:server": "node --watch server/index.js",
+    "install:server": "npm --prefix server install"
+  },
+  "dependencies": {
+    "phaser": "^3.90.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
