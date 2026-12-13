@@ -2,6 +2,7 @@ import express from "express";
 import {
     getDbStatus,
     getOrCreatePlayer,
+    savePlayerProgress,
     recordRunScore,
     getLeaderboard,
     getPlayerHistory
@@ -21,6 +22,19 @@ router.post("/players/session", async (req, res) => {
         const player = await getOrCreatePlayer(req.body?.username);
         const history = await getPlayerHistory(player.username, 10);
         res.json({ player, history });
+    } catch (err) {
+        res.status(400).json({ error: err.message });
+    }
+});
+
+router.post("/players/progress", async (req, res) => {
+    try {
+        const player = await savePlayerProgress(req.body);
+        res.json({
+            saved: true,
+            ...getDbStatus(),
+            player
+        });
     } catch (err) {
         res.status(400).json({ error: err.message });
     }

@@ -2,7 +2,9 @@ import Phaser from "phaser";
 import { createLevel } from "../gameLogic/levels.js";
 import {
     backendApi,
+    getLocalProgress,
     getStoredUsername,
+    saveLocalProgress,
     setStoredUsername
 } from "../api/backendApi.js";
 import { soundEngine } from "../audio/soundEngine.js";
@@ -23,6 +25,9 @@ export default class MenuScene extends Phaser.Scene {
         this.rulesOverlay = null;
         this.leaderboardOverlay = null;
         this.namePromptEl = null;
+        this.startBtn = null;
+        this.resetProgressBtn = null;
+        this.resumeProgress = { resumeLevel: 1, resumeScore: 0, resumeRouteMode: "min_hops_exit" };
     }
 
     preload() {
@@ -174,14 +179,35 @@ export default class MenuScene extends Phaser.Scene {
             })
             .setOrigin(0.5);
 
+        const activeUser = this.registry.get("username") || getStoredUsername();
+        this.registry.set("username", activeUser);
+        this.resumeProgress = getLocalProgress(activeUser);
+
         // Main menu buttons
-        createButton(this, emblemX, 428, 300, 54, "Start Campaign", {
+        this.startBtn = createButton(this, emblemX, 428, 300, 54, "Start Campaign", {
             fill: 0x0284c7,
             hoverFill: 0x0ea5e9,
             stroke: PALETTE.cyanBright,
             fontSize: "20px",
-            onClick: () => this._startCampaign()
+            onClick: () => this._startCampaign(false)
         });
+
+        this.resetProgressBtn = createButton(
+            this,
+            emblemX + 225,
+            428,
+            120,
+            46,
+            "New Lv.1",
+            {
+                fill: 0x17253d,
+                hoverFill: 0x334155,
+                stroke: PALETTE.borderSoft,
+                fontSize: "14px",
+                onClick: () => this._resetSavedProgressAndStart()
+            }
+        );
+        this._syncResumeButton();
 
         const currentMode = this.registry.get("routeModePref") || "min_hops_exit";
         const modeDescText = this.add
@@ -236,9 +262,6 @@ export default class MenuScene extends Phaser.Scene {
             }
         );
 
-        const activeUser = this.registry.get("username") || getStoredUsername();
-        this.registry.set("username", activeUser);
-
         this.playerBtn = createButton(
             this,
             GAME_WIDTH - 150,
@@ -263,20 +286,7 @@ export default class MenuScene extends Phaser.Scene {
             })
             .setOrigin(0, 0.5);
 
-        backendApi
-            .getHealth()
-            .then(health => {
-                if (!this.scene.isActive() || !this.dbBadge?.scene) return;
-                if (health.mongoConnected) {
-                    this.dbBadge.setText("● MongoDB Connected").setColor(PALETTE.textGreen);
-                } else {
-                    this.dbBadge.setText("● Server Online (Local DB)").setColor(PALETTE.textGold);
-                }
-            })
-            .catch(() => {
-                if (!this.scene.isActive() || !this.dbBadge?.scene) return;
-                this.dbBadge.setText("● Offline Mode (Local Best)").setColor(PALETTE.textMuted);
-            });
+        this._syncBackendSession(activeUser);
 
         createButton(this, emblemX - 210, 604, 190, 42, "How to Play", {
             fill: 0x17253d,
@@ -340,10 +350,78 @@ export default class MenuScene extends Phaser.Scene {
         });
     }
 
-    _startCampaign() {
+    _syncBackendSession(username) {
+        backendApi
+            .getHealth()
+            .then(health => {
+                if (!this.scene.isActive() || !this.dbBadge?.scene) return;
+                if (health.mongoConnected) {
+                    this.dbBadge.setText("● MongoDB Connected").setColor(PALETTE.textGreen);
+                } else {
+                    this.dbBadge.setText("● Server Online (Local DB)").setColor(PALETTE.textGold);
+                }
+                return backendApi.ensureSession(username);
+            })
+            .then(res => {
+                if (!res?.player || !this.scene.isActive()) return;
+                const local = getLocalProgress(username);
+                const srvLevel = Math.max(1, Number(res.player.resumeLevel) || 1);
+                const srvScore = Math.max(0, Number(res.player.resumeScore) || 0);
+
+                // Prefer server saved checkpoint when server has recorded progress or leads local
+                if (srvLevel > 1 || (res.player.gamesPlayed || 0) > 0 || local.resumeLevel <= 1) {
+                    this.resumeProgress = {
+                        resumeLevel: srvLevel,
+                        resumeScore: srvScore,
+                        resumeRouteMode: res.player.resumeRouteMode || local.resumeRouteMode
+                    };
+                    saveLocalProgress(username, this.resumeProgress);
+                } else {
+                    this.resumeProgress = local;
+                    backendApi
+                        .saveProgress({ username, ...local })
+                        .catch(() => {});
+                }
+                this._syncResumeButton();
+            })
+            .catch(() => {
+                if (!this.scene.isActive() || !this.dbBadge?.scene) return;
+                this.dbBadge.setText("● Offline Mode (Local Best)").setColor(PALETTE.textMuted);
+            });
+    }
+
+    _syncResumeButton() {
+        if (!this.startBtn) return;
+        const lv = Math.max(1, this.resumeProgress?.resumeLevel || 1);
+        if (lv > 1) {
+            this.startBtn.setLabel(`Continue: Level ${lv}`);
+            if (this.resetProgressBtn) this.resetProgressBtn.setVisible(true);
+        } else {
+            this.startBtn.setLabel("Start Campaign");
+            if (this.resetProgressBtn) this.resetProgressBtn.setVisible(false);
+        }
+    }
+
+    _resetSavedProgressAndStart() {
+        const username = this.registry.get("username") || getStoredUsername();
+        const routeMode = this.registry.get("routeModePref") || "min_hops_exit";
+        const fresh = { resumeLevel: 1, resumeScore: 0, resumeRouteMode: routeMode };
+        this.resumeProgress = fresh;
+        saveLocalProgress(username, fresh);
+        backendApi.saveProgress({ username, ...fresh }).catch(() => {});
+        this._startCampaign(true);
+    }
+
+    _startCampaign(forceLevelOne = false) {
         resetRunRegistry(this.registry);
         const routeMode = this.registry.get("routeModePref") || "min_hops_exit";
-        const levelState = createLevel(1, { routeMode });
+        const startLv = forceLevelOne ? 1 : Math.max(1, this.resumeProgress?.resumeLevel || 1);
+        const startScore = forceLevelOne ? 0 : Math.max(0, this.resumeProgress?.resumeScore || 0);
+        const levelState = createLevel(startLv, {
+            routeMode,
+            startingScore: startScore
+        });
+        this.registry.set("level", startLv);
         this.registry.set("levelState", levelState);
 
         this.cameras.main.fadeOut(240, 6, 13, 28);
@@ -459,7 +537,9 @@ export default class MenuScene extends Phaser.Scene {
                 setStoredUsername(clean);
                 this.registry.set("username", clean);
                 if (this.playerBtn) this.playerBtn.setLabel(`Player: ${clean}`);
-                backendApi.ensureSession(clean).catch(() => {});
+                this.resumeProgress = getLocalProgress(clean);
+                this._syncResumeButton();
+                this._syncBackendSession(clean);
             }
             this._cleanupNamePrompt();
         };

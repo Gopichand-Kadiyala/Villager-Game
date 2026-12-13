@@ -1,7 +1,12 @@
 import Phaser from "phaser";
 import { createLevel, TOTAL_CAMPAIGN_LEVELS } from "../gameLogic/levels.js";
 import { calculateAccuracy } from "../gameLogic/scoring.js";
-import { backendApi, getStoredUsername, saveLocalBestScore } from "../api/backendApi.js";
+import {
+    backendApi,
+    getStoredUsername,
+    saveLocalBestScore,
+    saveLocalProgress
+} from "../api/backendApi.js";
 import { soundEngine } from "../audio/soundEngine.js";
 import {
     PALETTE,
@@ -220,16 +225,30 @@ export default class ResultScene extends Phaser.Scene {
             })
             .setOrigin(0.5);
 
+        const username = this.registry.get("username") || getStoredUsername();
+        const nextCheckpoint = won
+            ? {
+                  resumeLevel: state.level + 1,
+                  resumeScore: state.score,
+                  resumeRouteMode: state.routeMode
+              }
+            : {
+                  resumeLevel: state.level,
+                  resumeScore: Math.max(0, state.score - state.levelScore),
+                  resumeRouteMode: state.routeMode
+              };
+        saveLocalProgress(username, nextCheckpoint);
+
         saveLocalBestScore(state.score);
         if (!state._scoreSaved) {
             state._scoreSaved = true;
-            const username = this.registry.get("username") || getStoredUsername();
             backendApi
                 .submitScore({
                     username,
                     routeMode: state.routeMode,
                     levelReached: state.level,
                     score: state.score,
+                    levelScore: state.levelScore,
                     villainsCaught: state.villainsCaught,
                     innocentsEliminated: state.innocentsEliminated,
                     cleanDeliveries: state.cleanDeliveries,
@@ -310,6 +329,9 @@ export default class ResultScene extends Phaser.Scene {
                 onClick: () => {
                     resetRunRegistry(this.registry);
                     const routeMode = this.registry.get("routeModePref") || "min_hops_exit";
+                    const resetCheckpoint = { resumeLevel: 1, resumeScore: 0, resumeRouteMode: routeMode };
+                    saveLocalProgress(username, resetCheckpoint);
+                    backendApi.saveProgress({ username, ...resetCheckpoint }).catch(() => {});
                     const fresh = createLevel(1, { routeMode });
                     this.registry.set("levelState", fresh);
                     this.scene.start("VillageScene");

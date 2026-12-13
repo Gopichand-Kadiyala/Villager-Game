@@ -36,6 +36,23 @@ function writeFallbackData(data) {
     }
 }
 
+function defaultPlayer(username) {
+    return {
+        username,
+        bestScore: 0,
+        highestLevel: 1,
+        resumeLevel: 1,
+        resumeScore: 0,
+        resumeRouteMode: "min_hops_exit",
+        gamesPlayed: 0,
+        gamesWon: 0,
+        totalVillainsCaught: 0,
+        totalInnocentsEliminated: 0,
+        totalCleanDeliveries: 0,
+        lastPlayedAt: new Date().toISOString()
+    };
+}
+
 export async function connectDatabase(uri) {
     if (!uri) {
         mongoConnected = false;
@@ -82,20 +99,62 @@ export async function getOrCreatePlayer(rawUsername) {
     );
 
     if (!player) {
-        player = {
-            username,
-            bestScore: 0,
-            highestLevel: 1,
-            gamesPlayed: 0,
-            gamesWon: 0,
-            totalVillainsCaught: 0,
-            totalInnocentsEliminated: 0,
-            totalCleanDeliveries: 0,
-            lastPlayedAt: new Date().toISOString()
-        };
+        player = defaultPlayer(username);
         db.players.push(player);
         writeFallbackData(db);
     }
+
+    return player;
+}
+
+export async function savePlayerProgress(entry) {
+    const username = String(entry?.username || "").trim().slice(0, 24);
+    if (username.length < 2) {
+        throw new Error("Username must be at least 2 characters.");
+    }
+
+    const resumeLevel = Math.max(1, Math.floor(Number(entry.resumeLevel) || 1));
+    const resumeScore = Math.max(0, Math.floor(Number(entry.resumeScore) || 0));
+    const resumeRouteMode =
+        entry.resumeRouteMode === "n_minus_1" ? "n_minus_1" : "min_hops_exit";
+
+    if (mongoConnected) {
+        const existing = await getOrCreatePlayer(username);
+        return Player.findOneAndUpdate(
+            { username: existing.username },
+            {
+                $set: {
+                    resumeLevel,
+                    resumeScore,
+                    resumeRouteMode,
+                    lastPlayedAt: new Date()
+                },
+                $max: {
+                    highestLevel: resumeLevel,
+                    bestScore: resumeScore
+                }
+            },
+            { new: true }
+        ).lean();
+    }
+
+    const db = readFallbackData();
+    let player = db.players.find(
+        p => p.username.toLowerCase() === username.toLowerCase()
+    );
+
+    if (!player) {
+        player = defaultPlayer(username);
+        db.players.push(player);
+    }
+
+    player.resumeLevel = resumeLevel;
+    player.resumeScore = resumeScore;
+    player.resumeRouteMode = resumeRouteMode;
+    player.highestLevel = Math.max(player.highestLevel || 1, resumeLevel);
+    player.bestScore = Math.max(player.bestScore || 0, resumeScore);
+    player.lastPlayedAt = new Date().toISOString();
+    writeFallbackData(db);
 
     return player;
 }
@@ -106,14 +165,20 @@ export async function recordRunScore(entry) {
         throw new Error("Username must be at least 2 characters.");
     }
 
-    const routeMode = entry.routeMode === "min_hops_exit" ? "min_hops_exit" : "n_minus_1";
+    const routeMode = entry.routeMode === "n_minus_1" ? "n_minus_1" : "min_hops_exit";
     const levelReached = Math.max(1, Number(entry.levelReached) || 1);
     const score = Math.max(0, Number(entry.score) || 0);
+    const levelScore = Math.max(0, Number(entry.levelScore) || 0);
     const villainsCaught = Math.max(0, Number(entry.villainsCaught) || 0);
     const innocentsEliminated = Math.max(0, Number(entry.innocentsEliminated) || 0);
     const cleanDeliveries = Math.max(0, Number(entry.cleanDeliveries) || 0);
     const won = Boolean(entry.won);
     const endReason = String(entry.endReason || "").slice(0, 240);
+
+    // If won, checkpoint advances to levelReached + 1 with full score; if lost, resume at levelReached
+    const nextResumeLevel = won ? levelReached + 1 : levelReached;
+    const nextResumeScore = won ? score : Math.max(0, score - levelScore);
+    const peakLevel = won ? Math.max(levelReached + 1, levelReached) : levelReached;
 
     if (mongoConnected) {
         const player = await getOrCreatePlayer(username);
@@ -129,9 +194,14 @@ export async function recordRunScore(entry) {
                 },
                 $max: {
                     bestScore: score,
-                    highestLevel: levelReached
+                    highestLevel: peakLevel
                 },
-                $set: { lastPlayedAt: new Date() }
+                $set: {
+                    resumeLevel: nextResumeLevel,
+                    resumeScore: nextResumeScore,
+                    resumeRouteMode: routeMode,
+                    lastPlayedAt: new Date()
+                }
             },
             { new: true }
         ).lean();
@@ -157,17 +227,7 @@ export async function recordRunScore(entry) {
     );
 
     if (!player) {
-        player = {
-            username,
-            bestScore: 0,
-            highestLevel: 1,
-            gamesPlayed: 0,
-            gamesWon: 0,
-            totalVillainsCaught: 0,
-            totalInnocentsEliminated: 0,
-            totalCleanDeliveries: 0,
-            lastPlayedAt: new Date().toISOString()
-        };
+        player = defaultPlayer(username);
         db.players.push(player);
     }
 
@@ -176,8 +236,11 @@ export async function recordRunScore(entry) {
     player.totalVillainsCaught += villainsCaught;
     player.totalInnocentsEliminated += innocentsEliminated;
     player.totalCleanDeliveries += cleanDeliveries;
-    player.bestScore = Math.max(player.bestScore, score);
-    player.highestLevel = Math.max(player.highestLevel, levelReached);
+    player.bestScore = Math.max(player.bestScore || 0, score);
+    player.highestLevel = Math.max(player.highestLevel || 1, peakLevel);
+    player.resumeLevel = nextResumeLevel;
+    player.resumeScore = nextResumeScore;
+    player.resumeRouteMode = routeMode;
     player.lastPlayedAt = new Date().toISOString();
 
     const historyRecord = {

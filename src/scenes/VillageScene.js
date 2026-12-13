@@ -8,6 +8,7 @@ import {
     validateTransmissionRoute
 } from "../gameLogic/transmission.js";
 import { soundEngine } from "../audio/soundEngine.js";
+import { backendApi, getStoredUsername, saveLocalProgress } from "../api/backendApi.js";
 import {
     PALETTE,
     FONT_FAMILY,
@@ -61,6 +62,18 @@ export default class VillageScene extends Phaser.Scene {
         if (!state) {
             state = createLevel(1);
             this.registry.set("levelState", state);
+        }
+
+        if (!state._progressSynced) {
+            state._progressSynced = true;
+            const username = this.registry.get("username") || getStoredUsername();
+            const checkpoint = {
+                resumeLevel: state.level,
+                resumeScore: Math.max(0, state.score - (state.levelScore || 0)),
+                resumeRouteMode: state.routeMode
+            };
+            saveLocalProgress(username, checkpoint);
+            backendApi.saveProgress({ username, ...checkpoint }).catch(() => {});
         }
 
         state.villagers.forEach((v, idx) => {
